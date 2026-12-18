@@ -1,0 +1,22 @@
+# Dependencies and build output
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+
+# Local configuration and application data
+.env
+.env.*
+!.env.example
+.data/
+cache/
+
+# Editor and development artifacts
+*.log
+.DS_Store
+.screenshots/
+AGENTS.md
+
+# Keep only the external documentation
+/docs/*
+!/docs/external/
