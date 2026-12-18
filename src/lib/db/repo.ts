@@ -127,7 +127,6 @@ export function createVersion(input: {
   label: string
   note: string | null
   parentVersionId?: string | null
-  sourceVersionId?: string | null
   taskId?: string | null
 }): VersionRow {
   const db = getDb()
@@ -140,7 +139,7 @@ export function createVersion(input: {
     seq: m + 1,
     label: input.label,
     parent_version_id: input.parentVersionId ?? null,
-    source_version_id: input.sourceVersionId ?? null,
+    source_version_id: null,
     task_id: input.taskId ?? null,
     note: input.note,
     created_at: now(),
@@ -154,7 +153,7 @@ export function createVersion(input: {
   return row
 }
 
-/** 当前项目的文件快照（最新版本），无版本时为空 */
+/** 项目当前选中的版本快照，无版本时为空 */
 export function getCurrentFiles(project: ProjectRow): Record<string, string> {
   if (!project.current_version_id) return {}
   return getVersionFiles(project.id, project.current_version_id)

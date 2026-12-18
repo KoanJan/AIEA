@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BrandMark } from './brand-mark'
 import { CodePanel, PreviewPanel, SystemLogPanel, TerminalPanel } from './panels'
 import { Avatar, MentionMenu, renderMentions } from './mention-menu'
 import { isCollaborationStep, StepCard } from './step-card'
@@ -16,9 +17,11 @@ import {
   type FileItem,
   type MessageItem,
   type ProjectState,
-  type SandboxInfo,
   type TaskItem,
+  type VersionItem,
 } from './types'
+
+type Notice = { kind: 'ok' | 'error'; text: string }
 
 type Turn = {
   key: string
@@ -33,10 +36,13 @@ function clock(ms: number): string {
 
 function UserBubble({ message }: { message: MessageItem }) {
   return (
-    <div className="flex justify-end">
-      <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[var(--primary)]/20 px-3.5 py-2 text-[13px] leading-relaxed text-white/90">
+    <div className="ml-auto w-fit max-w-[91%]">
+      <div className="mb-1 flex justify-end gap-2 text-xs text-[var(--muted)]">
+        <span className="font-semibold text-[var(--text)]">你</span>
+        <span>{clock(message.created_at)}</span>
+      </div>
+      <div className="whitespace-pre-wrap rounded-xl rounded-tr-sm bg-[var(--accent)] px-3 py-2 text-[14px] leading-[1.65] [overflow-wrap:anywhere]">
         {renderMentions(message.body)}
-        <div className="mt-1 text-right text-[10px] text-white/45">你 · {clock(message.created_at)}</div>
       </div>
     </div>
   )
@@ -46,16 +52,15 @@ function Reply({ message }: { message: MessageItem }) {
   if (message.actor === Actor.User) return <UserBubble message={message} />
   const profile = TEAM[message.actor]
   return (
-    <div className="flex gap-2.5">
-      <Avatar name={profile.name} color={profile.color} />
+    <div className="flex items-start gap-2.5">
+      <Avatar name={profile.name} color={profile.color} size={29} />
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-baseline gap-x-1.5">
-          <span className="text-[12px] font-medium text-white/85">{profile.name}</span>
-          <span className="text-[11px] text-white/25">·</span>
-          <span className="text-[11px] text-white/40">{profile.role}</span>
-          <span className="ml-1 text-[10px] text-white/20">{clock(message.created_at)}</span>
+        <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--muted)]">
+          <span className="text-sm font-semibold text-[var(--text)]">{profile.name}</span>
+          <span>{profile.role}</span>
+          <span>{clock(message.created_at)}</span>
         </div>
-        <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-white/80">
+        <p className="mt-1 whitespace-pre-wrap text-[14px] leading-[1.7] [overflow-wrap:anywhere]">
           {renderMentions(message.body)}
         </p>
       </div>
@@ -76,15 +81,19 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
   const [historicalFiles, setHistoricalFiles] = useState<{ id: string; files: FileItem[] } | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [input, setInput] = useState('')
-  const [railOpen, setRailOpen] = useState(false)
+  const [mobilePane, setMobilePane] = useState<'chat' | 'work'>('chat')
+  const [updatingProject, setUpdatingProject] = useState(false)
   const [mention, setMention] = useState<{ open: boolean; query: string; index: number }>({
     open: false,
     query: '',
     index: 0,
   })
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const [projectNotice, setProjectNotice] = useState<Notice | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
 
+  const versionsDialog = useRef<HTMLDialogElement>(null)
+  const publishDialog = useRef<HTMLDialogElement>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const esRef = useRef<EventSource | null>(null)
   const loadSeq = useRef(0)
@@ -279,39 +288,61 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
     }
   }
 
-  async function publish() {
-    setNotice(null)
-    const res = await fetch(`/api/projects/${projectId}/publish`, { method: 'POST' })
-    const data = (await res.json()) as { url?: string; error?: { message: string } }
-    if (!res.ok || !data.url) {
-      setNotice({ kind: 'error', text: data.error?.message ?? '发布失败' })
-      return
+  async function changePublication(method: 'POST' | 'DELETE') {
+    if (updatingProject) return
+    setUpdatingProject(true)
+    setProjectNotice(null)
+    const failure = method === 'POST' ? '发布失败' : '撤销发布失败'
+    try {
+      const res = await fetch(`/api/projects/${projectId}/publish`, { method })
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: { message: string } } | null
+        throw new Error(data?.error?.message ?? failure)
+      }
+      await load()
+      if (method === 'POST' && publishedVersion) {
+        setProjectNotice({ kind: 'ok', text: '发布已更新。' })
+      }
+    } catch (error) {
+      setProjectNotice({ kind: 'error', text: error instanceof Error ? error.message : failure })
+    } finally {
+      setUpdatingProject(false)
     }
-    setNotice({ kind: 'ok', text: '已发布，链接可以直接给别人打开' })
-    await load()
   }
 
-  async function unpublish() {
-    await fetch(`/api/projects/${projectId}/publish`, { method: 'DELETE' })
-    setNotice({ kind: 'ok', text: '已撤销发布' })
-    await load()
+  async function switchVersion(version: VersionItem) {
+    if (updatingProject) return
+    setUpdatingProject(true)
+    setProjectNotice(null)
+    try {
+      const res = await fetch(`/api/projects/${projectId}/versions/${version.id}/revert`, { method: 'POST' })
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: { message: string } } | null
+        throw new Error(data?.error?.message ?? '版本切换失败')
+      }
+      if (!await load()) {
+        setProjectNotice({ kind: 'error', text: '版本已切换，请刷新页面查看。' })
+        return
+      }
+      viewVersion(null)
+      setNotice({ kind: 'ok', text: `当前版本已切换到 v${version.seq}。` })
+    } catch (error) {
+      setProjectNotice({ kind: 'error', text: error instanceof Error ? error.message : '版本切换失败' })
+    } finally {
+      setUpdatingProject(false)
+    }
   }
 
-  async function revert(versionId: string) {
-    setNotice(null)
-    const res = await fetch(`/api/projects/${projectId}/versions/${versionId}/revert`, { method: 'POST' })
-    if (!res.ok) {
-      const data = (await res.json().catch(() => null)) as { error?: { message: string } } | null
-      setNotice({ kind: 'error', text: data?.error?.message ?? '回滚失败' })
-      return
-    }
-    setPreviewVersionId(null)
-    setNotice({ kind: 'ok', text: '已按该版本内容创建一个新版本（历史本身不被改写）' })
-    await load()
+  function viewVersion(versionId: string | null) {
+    setPreviewVersionId(versionId)
+    setTab('preview')
+    setMobilePane('work')
+    versionsDialog.current?.close()
   }
 
   const publishedUrl = state?.publishedUrl
   const currentVersion = state?.versions.find((v) => v.id === state.project.current_version_id) ?? null
+  const publishedVersion = state?.versions.find((v) => v.id === state.project.published_version_id) ?? null
   const previewVersion = previewVersionId
     ? (state?.versions.find((v) => v.id === previewVersionId) ?? null)
     : currentVersion
@@ -380,80 +411,115 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
     }
     return list
   }, [messages, state?.tasks])
-  const sandbox: SandboxInfo = state?.sandbox ?? {
-    kind: 'jail',
-    label: '受限子进程',
-    kernelIsolated: false,
-    notes: '正在探测沙箱能力',
-  }
+  const publishAction = !publishedVersion ? '发布' : publishedVersion.id === currentVersion?.id ? '重新发布' : '更新至'
+  const name = state?.project.name ?? projectName
+  const renderNotice = (message: Notice | null) => message ? (
+    <p role={message.kind === 'error' ? 'alert' : 'status'} className={`mb-2 rounded-lg px-3 py-2 text-sm ${message.kind === 'error'
+      ? 'bg-[var(--danger-surface)] text-[var(--danger)]'
+      : 'bg-[var(--accent)] text-[var(--ok)]'}`}>
+      {message.text}
+    </p>
+  ) : null
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/5 px-4">
-        <Link href="/" className="text-sm text-[var(--muted)] transition hover:text-white">
-          ← 应用列表
-        </Link>
-        <span className="h-4 w-px bg-white/10" />
-        <span className="max-w-[240px] truncate text-sm font-medium">{state?.project.name ?? projectName}</span>
-        {state ? (
-          <span className="rounded-full border border-white/10 px-2 py-0.5 text-[11px] text-[var(--muted)]">
-            {state.provider.kind === 'mock' ? 'mock 模型（未配置 LLM_*）' : state.provider.name}
-          </span>
-        ) : null}
-        {currentVersion ? (
-          <span className="rounded-full bg-white/5 px-2 py-0.5 text-[11px] text-white/60">当前 v{currentVersion.seq}</span>
-        ) : null}
-        <span
-          title={sandbox.notes}
-          className={`hidden rounded-full px-2 py-0.5 text-[11px] sm:inline ${
-            sandbox.kernelIsolated ? 'bg-[var(--ok)]/15 text-[var(--ok)]' : 'bg-[var(--warn)]/15 text-[var(--warn)]'
-          }`}
-        >
-          沙箱 {sandbox.kind}
-        </span>
-        <span className="flex-1" />
-        <button
-          onClick={() => setRailOpen((v) => !v)}
-          className="ws-rail-toggle items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-white/70"
-        >
-          版本与发布
-        </button>
-        {showProgress && activeState ? (
-          <span className="flex items-center gap-1.5 rounded-full bg-[var(--primary)]/15 px-2.5 py-1 text-[11px] text-[#a8c0ff]">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--primary)]" />
-            {STATE_LABEL[activeState]}
-          </span>
-        ) : null}
-        {showProgress ? (
+    <div className="workspace-shell">
+      <header className="ws-header">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Link href="/projects" aria-label="返回应用列表" title="返回应用列表" className="brand rounded-lg">
+            <BrandMark />
+          </Link>
+          <h1 title={name} className="truncate text-[15px] font-semibold sm:text-base">{name}</h1>
+          {state?.provider.kind === 'mock' ? (
+            <span className="hidden shrink-0 rounded-md bg-[var(--bg)] px-2 py-1 text-xs text-[var(--muted)] sm:inline">
+              模拟模式
+            </span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
-            onClick={stop}
-            className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-white/70 transition hover:border-[var(--danger)]/50 hover:text-[var(--danger)]"
+            type="button"
+            className="ui-button"
+            aria-haspopup="dialog"
+            onClick={() => { setProjectNotice(null); versionsDialog.current?.showModal() }}
           >
-            中断
+            版本{currentVersion ? <span className="mono hidden text-xs text-[var(--muted)] sm:inline">v{currentVersion.seq}</span> : null}
           </button>
-        ) : null}
+          <button
+            type="button"
+            className="ui-button ui-primary"
+            aria-haspopup="dialog"
+            onClick={() => { setProjectNotice(null); publishDialog.current?.showModal() }}
+          >
+            {publishedVersion ? <span className="status-dot" aria-hidden="true" /> : null}发布
+          </button>
+          <details className="relative">
+            <summary className="ui-button ui-icon ui-quiet" aria-label="项目详情">⋯</summary>
+            <div className="popover-surface absolute right-0 top-full mt-2 w-64 max-w-[calc(100vw-24px)] p-2">
+              {state ? (
+                <dl className="space-y-2 border-b border-[var(--line)] p-2 text-xs leading-relaxed">
+                  <div>
+                    <dt className="font-semibold">模型</dt>
+                    <dd className="break-words text-[var(--muted)]">{state.provider.kind === 'mock' ? '模拟模式' : state.provider.name}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-semibold">沙箱 · {state.sandbox.kind}</dt>
+                    <dd className="text-[var(--muted)]">{state.sandbox.notes}</dd>
+                  </div>
+                </dl>
+              ) : null}
+              <DeleteProjectButton projectId={projectId} projectName={name} fromWorkspace />
+            </div>
+          </details>
+        </div>
       </header>
 
       {loadError ? (
-        <div className="border-b border-[var(--danger)]/30 bg-[var(--danger)]/10 px-4 py-2 text-xs text-[var(--danger)]">
-          {loadError}
-        </div>
+        <p role="alert" className="bg-[var(--danger-surface)] px-4 py-2 text-sm text-[var(--danger)]">{loadError}</p>
       ) : null}
 
-      <div className="ws-body">
-        {/* 左：对话 */}
-        <aside className="ws-chat">
-          <div className="flex items-center justify-between border-b border-white/5 px-4 py-2 text-[11px] text-[var(--muted)]">
-            <span>对话</span>
-            <span>{pendingCount > 0 ? `${pendingCount} 条排队` : `${messages.length} 条`}</span>
+      <div className="ws-switch" role="group" aria-label="切换工作台区域">
+        <button type="button" className="ws-tab" aria-pressed={mobilePane === 'chat'} onClick={() => setMobilePane('chat')}>
+          对话
+        </button>
+        <button type="button" className="ws-tab" aria-pressed={mobilePane === 'work'} onClick={() => setMobilePane('work')}>
+          预览与工具
+        </button>
+      </div>
+
+      <div className="ws-body" data-pane={mobilePane}>
+        <aside className="ws-chat" aria-label="对话">
+          <div className="ws-chat-bar" data-active={Boolean(showProgress || pendingCount)}>
+            <h2 className="hidden text-sm font-semibold min-[761px]:block">对话</h2>
+            <div className="flex min-w-0 items-center gap-2">
+              {pendingCount > 0 ? <span className="shrink-0 text-xs text-[var(--muted)]">{pendingCount} 条排队</span> : null}
+              {showProgress ? (
+                <>
+                  <span role="status" className="status-pill">
+                    <span className="status-dot motion-safe:animate-pulse" aria-hidden="true" />
+                    {activeState ? STATE_LABEL[activeState] : '处理中'}
+                  </span>
+                  <button type="button" onClick={stop} className="ui-button ui-quiet min-h-8 text-[var(--danger)]">
+                    中断
+                  </button>
+                </>
+              ) : null}
+            </div>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-4">
+          <div className="ws-chat-scroll space-y-7">
             {state && messages.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/10 p-4 text-xs leading-relaxed text-[var(--muted)]">
-                试一句：做一个番茄钟，25 分钟倒计时，可以开始和暂停。
-                <br />
-                生成后可以直接说「把主色改成深蓝」，只有样式文件会被改动。
+              <div className="mt-5 rounded-xl border border-dashed border-[var(--line)] px-4 py-5">
+                <h3 className="text-sm font-semibold">发出第一条需求</h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInput('做一个番茄钟，支持开始、暂停和重置。')
+                    composerRef.current?.focus()
+                  }}
+                  className="mt-2 text-left text-sm leading-relaxed text-[var(--primary)] hover:underline"
+                >
+                  试试「做一个番茄钟，支持开始、暂停和重置。」 <span aria-hidden="true">↗</span>
+                </button>
               </div>
             ) : null}
 
@@ -466,64 +532,34 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
               const firstReplyAfterStep = turn.replies.findIndex((reply) => reply.id > firstStep)
               const beforeCount = firstReplyAfterStep === -1 ? turn.replies.length : firstReplyAfterStep
               return (
-                <div key={turn.key} className="space-y-3">
+                <div key={turn.key} className="space-y-4">
                   {turn.user ? <UserBubble message={turn.user} /> : null}
                   {turn.replies.slice(0, beforeCount).map((reply) => <Reply key={reply.id} message={reply} />)}
-                  {turn.task ? (
-                    <StepCard
-                      task={turn.task}
-                      events={taskEvents}
-                      onViewVersion={(versionId) => {
-                        setPreviewVersionId(versionId)
-                        setTab('preview')
-                      }}
-                    />
-                  ) : null}
+                  {turn.task ? <StepCard task={turn.task} events={taskEvents} onViewVersion={viewVersion} /> : null}
                   {outcome?.title ? (
-                    <p role="status" className="px-2 text-[12px] text-[var(--muted)]">{outcome.title}</p>
+                    <p role="status" className="rounded-lg bg-[var(--warning-surface)] px-3 py-2 text-sm text-[var(--warn)]">
+                      {outcome.title}
+                    </p>
                   ) : null}
                   {turn.replies.slice(beforeCount).map((reply) => <Reply key={reply.id} message={reply} />)}
                 </div>
               )
             })}
-
             <div ref={chatEndRef} />
           </div>
 
-          <div className="shrink-0 border-t border-white/5 p-3">
+          <div className="ws-composer">
             {historyId ? (
-              <p className="mb-2 text-[11px] text-[var(--warn)]">
+              <p className="mb-2 text-xs leading-relaxed text-[var(--warn)]">
                 正在查看 v{previewVersion?.seq}，新需求将应用到当前版本。
               </p>
             ) : null}
-            {notice ? (
-              <p
-                className={`mb-2 text-[11px] ${notice.kind === 'ok' ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}`}
-              >
-                {notice.text}
-              </p>
-            ) : null}
-            <div className="relative flex items-end gap-2">
-              <button
-                type="button"
-                aria-label="选择团队成员"
-                title="选择团队成员"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={openMemberMenu}
-                className="h-9 w-9 shrink-0 rounded-lg border border-white/10 text-sm text-white/65 hover:bg-white/10"
-              >
-                @
-              </button>
-              {mention.open ? (
-                <MentionMenu
-                  query={mention.query}
-                  activeIndex={mention.index}
-                  onPick={pickMention}
-                  anchor={composerRef}
-                />
-              ) : null}
+            {renderNotice(notice)}
+            <div className="draft">
+              {mention.open ? <MentionMenu query={mention.query} activeIndex={mention.index} onPick={pickMention} /> : null}
               <textarea
                 ref={composerRef}
+                aria-label="对话输入"
                 value={input}
                 onChange={(e) => {
                   setInput(e.target.value)
@@ -563,207 +599,191 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
                 }}
                 rows={2}
                 maxLength={6000}
-                placeholder={running ? '当前任务还在跑，新需求会排队' : '描述你想改什么… 输入 @ 指定成员'}
-                className="min-h-[52px] flex-1 resize-none rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[13px] leading-relaxed outline-none placeholder:text-white/25 focus:border-[var(--primary)]"
+                placeholder={showProgress ? '输入新需求，将在当前任务之后处理' : '描述需求，或输入 @ 选择成员'}
+                className="draft-input max-h-40 min-h-16 px-3 pt-2.5 text-[14px] leading-relaxed"
               />
-              <button
-                onClick={submit}
-                disabled={submitting || !input.trim()}
-                className="h-[52px] shrink-0 rounded-xl bg-[var(--primary)] px-4 text-[13px] font-medium text-white transition hover:brightness-110 disabled:opacity-40"
-              >
-                {submitting ? '发送中…' : '发送'}
-              </button>
+              <div className="flex items-center justify-between gap-2 px-2 pb-2">
+                <button
+                  type="button"
+                  aria-label="选择团队成员"
+                  aria-expanded={mention.open}
+                  title="选择团队成员"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={openMemberMenu}
+                  className="ui-button ui-icon ui-quiet text-base"
+                >
+                  @
+                </button>
+                <button type="button" onClick={submit} disabled={submitting || !input.trim()} className="ui-button ui-primary">
+                  {submitting ? '发送中…' : '发送'}
+                  {!submitting ? <span aria-hidden="true">↑</span> : null}
+                </button>
+              </div>
             </div>
           </div>
         </aside>
 
-        {/* 中：预览 / 代码 / 系统日志 / 终端 */}
-        <main className="ws-main">
-          <div className="ws-tabs">
-            {(
-              [
-                ['preview', '预览'],
-                ['code', '代码'],
-                ['system', '系统日志'],
-                ['terminal', '终端'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => setTab(key)}
-                className={`rounded-lg px-3 py-1.5 text-[12px] transition ${
-                  tab === key ? 'bg-white/10 text-white' : 'text-[var(--muted)] hover:text-white/70'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-            <span className="flex-1" />
-            {inspectionOpen && state?.tasks.length ? (
-              <select
-                aria-label="选择任务"
-                value={inspectedTaskId ?? ''}
-                onChange={(event) => setInspectedTaskId(event.target.value || null)}
-                className="min-w-0 max-w-48 truncate rounded-lg border border-white/10 bg-[var(--surface)] px-2 py-1 text-[11px] text-white/70"
-              >
-                <option value="">跟随当前任务{latestTask ? ` #${latestTask.order_index}` : ''}</option>
-                {turns.flatMap((turn) => turn.task ? (
-                  <option key={turn.task.id} value={turn.task.id}>
-                    {[`任务 #${turn.task.order_index}`, turn.user?.body.trim().slice(0, 24)].filter(Boolean).join(' · ')}
-                  </option>
-                ) : [])}
-              </select>
-            ) : null}
-            {historyId && (tab === 'preview' || tab === 'code') ? (
-              <button
-                onClick={() => setPreviewVersionId(null)}
-                className="text-[11px] text-[var(--muted)] transition hover:text-white/70"
-              >
-                回到当前版本
-              </button>
-            ) : null}
-          </div>
+        <main className="ws-main" aria-label="预览与工具">
+          <div className="work-surface">
+            <div className="ws-tool-bar">
+              <nav className="ws-tabs" aria-label="工具栏">
+                {([
+                  ['preview', '预览'],
+                  ['code', '代码'],
+                  ['system', '系统日志'],
+                  ['terminal', '终端'],
+                ] as const).map(([key, label]) => (
+                  <button type="button" key={key} className="ws-tab" aria-pressed={tab === key} onClick={() => setTab(key)}>
+                    {label}
+                  </button>
+                ))}
+              </nav>
+              {inspectionOpen && state?.tasks.length ? (
+                <select
+                  aria-label="选择任务"
+                  value={inspectedTaskId ?? ''}
+                  onChange={(event) => setInspectedTaskId(event.target.value || null)}
+                  className="ui-field max-w-full truncate py-1 text-xs sm:max-w-52"
+                >
+                  <option value="">跟随当前任务{latestTask ? ` #${latestTask.order_index}` : ''}</option>
+                  {turns.flatMap((turn) => turn.task ? (
+                    <option key={turn.task.id} value={turn.task.id}>
+                      {[`任务 #${turn.task.order_index}`, turn.user?.body.trim().slice(0, 24)].filter(Boolean).join(' · ')}
+                    </option>
+                  ) : [])}
+                </select>
+              ) : null}
+              {historyId && tab === 'code' ? (
+                <button type="button" onClick={() => setPreviewVersionId(null)} className="ui-button ui-quiet min-h-8">
+                  回到当前版本
+                </button>
+              ) : null}
+            </div>
 
-          <div className="min-h-0 flex-1">
-            {tab === 'preview' ? (
-              <PreviewPanel
-                projectId={projectId}
-                versionId={previewVersion?.id ?? null}
-                versionSeq={previewVersion?.seq ?? null}
-                isCurrent={isPreviewCurrent}
-                iframeRef={iframeRef}
-                errors={consoleErrors}
-                onClearErrors={() => setConsoleErrors([])}
-              />
-            ) : null}
-            {tab === 'code' ? (
-              historyId && historicalFiles?.id !== historyId
-                ? <p className="p-4 text-xs text-[var(--muted)]">{historyError === historyId ? '历史源码加载失败' : '正在加载历史源码…'}</p>
-                : <CodePanel key={renderedVersionId} files={historyId ? historicalFiles?.files ?? [] : state?.files ?? []} />
-            ) : null}
-            {tab === 'system' ? <SystemLogPanel events={inspectedEvents} task={inspectedTask} /> : null}
-            {tab === 'terminal' ? (
-              <TerminalPanel key={inspectedTask?.id} projectId={projectId} task={inspectedTask} />
-            ) : null}
+            <div className="min-h-0 flex-1">
+              {tab === 'preview' ? (
+                <PreviewPanel
+                  projectId={projectId}
+                  versionId={previewVersion?.id ?? null}
+                  versionSeq={previewVersion?.seq ?? null}
+                  isCurrent={isPreviewCurrent}
+                  iframeRef={iframeRef}
+                  errors={consoleErrors}
+                  onClearErrors={() => setConsoleErrors([])}
+                  onReturnCurrent={() => setPreviewVersionId(null)}
+                  building={Boolean(showProgress)}
+                />
+              ) : null}
+              {tab === 'code' ? (
+                historyId && historicalFiles?.id !== historyId
+                  ? <p className="p-4 text-sm text-[var(--muted)]">{historyError === historyId ? '历史源码加载失败' : '正在加载历史源码…'}</p>
+                  : <CodePanel key={renderedVersionId} files={historyId ? historicalFiles?.files ?? [] : state?.files ?? []} />
+              ) : null}
+              {tab === 'system' ? <SystemLogPanel events={inspectedEvents} task={inspectedTask} /> : null}
+              {tab === 'terminal' ? (
+                <TerminalPanel key={inspectedTask?.id} projectId={projectId} task={inspectedTask} />
+              ) : null}
+            </div>
           </div>
         </main>
+      </div>
 
-        {/* 右：版本与发布 */}
-        <aside className="ws-rail" data-open={railOpen}>
-          <div className="border-b border-white/5 px-4 py-2 text-[11px] text-[var(--muted)]">
-            版本（{state?.versions.length ?? 0}）
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-auto p-3">
-            {state && state.versions.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-white/10 p-3 text-[11px] text-[var(--muted)]">
-                还没有版本。一次任务成功构建并完成校验后才会产生版本。
-              </p>
-            ) : null}
-
-            <ul className="space-y-2">
-              {state?.versions.map((version) => {
-                const isCurrent = version.id === state.project.current_version_id
-                const isPublished = version.id === state.project.published_version_id
-                const isPreviewing = previewVersion?.id === version.id
-                return (
-                  <li
-                    key={version.id}
-                    className={`rounded-xl border p-3 transition ${
-                      isPreviewing ? 'border-[var(--primary)]/50 bg-[var(--primary)]/[0.07]' : 'border-white/8 bg-white/[0.02]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="mono text-[12px] text-white/80">v{version.seq}</span>
-                      {isCurrent ? (
-                        <span className="rounded bg-[var(--primary)]/20 px-1.5 py-0.5 text-[10px] text-[#a8c0ff]">当前</span>
-                      ) : null}
-                      {isPublished ? (
-                        <span className="rounded bg-[var(--ok)]/15 px-1.5 py-0.5 text-[10px] text-[var(--ok)]">已发布</span>
-                      ) : null}
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-white/60">{version.label}</p>
-                    {version.note ? (
-                      <p className="mt-1 line-clamp-2 text-[10px] leading-relaxed text-white/30">{version.note}</p>
-                    ) : null}
-                    <div className="mt-2 flex items-center gap-2">
+      <dialog
+        ref={versionsDialog}
+        className="ws-drawer"
+        aria-labelledby="version-heading"
+        onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close() }}
+      >
+        <header className="drawer-header">
+          <h2 id="version-heading" className="text-lg font-semibold">版本历史</h2>
+          <button type="button" aria-label="关闭版本历史" onClick={() => versionsDialog.current?.close()} className="ui-button ui-icon ui-quiet text-lg">×</button>
+        </header>
+        <div className="p-4">
+          {renderNotice(projectNotice)}
+          {state?.versions.length === 0 ? <p className="text-sm text-[var(--muted)]">应用生成后，版本会出现在这里。</p> : null}
+          <ul className="space-y-3">
+            {state?.versions.map((version) => {
+              const isCurrent = version.id === currentVersion?.id
+              const isOlder = currentVersion && version.seq < currentVersion.seq
+              const isPublished = version.id === publishedVersion?.id
+              const isPreviewing = version.id === previewVersion?.id
+              return (
+                <li key={version.id} className={`reader-card ${isPreviewing ? 'border-[#88a898]' : ''}`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="mono font-semibold">v{version.seq}</span>
+                    {isCurrent ? <span className="status-pill">当前</span> : null}
+                    {isPublished ? <span className="status-pill">已发布</span> : null}
+                  </div>
+                  {version.label ? <p className="mt-2 break-words text-sm leading-relaxed">{version.label}</p> : null}
+                  {version.note ? <p className="mt-1 break-words text-xs leading-relaxed text-[var(--muted)]">{version.note}</p> : null}
+                  <div className="mt-3 flex items-center gap-2">
+                    <button type="button" onClick={() => viewVersion(version.id)} className="ui-button min-h-8">
+                      预览
+                    </button>
+                    {!isCurrent ? (
                       <button
-                        onClick={() => {
-                          setPreviewVersionId(version.id)
-                          setTab('preview')
-                        }}
-                        className="rounded-md border border-white/10 px-2 py-0.5 text-[10px] text-white/70 transition hover:border-white/25"
+                        type="button"
+                        onClick={() => switchVersion(version)}
+                        disabled={updatingProject || Boolean(showProgress) || pendingCount > 0}
+                        className="ui-button ui-quiet min-h-8"
                       >
-                        预览
+                        {updatingProject ? '处理中…' : isOlder ? '回滚到此' : '切换到此'}
                       </button>
-                      {!isCurrent ? (
-                        <button
-                          onClick={() => revert(version.id)}
-                          disabled={Boolean(showProgress) || pendingCount > 0}
-                          className="rounded-md border border-white/10 px-2 py-0.5 text-[10px] text-white/70 transition hover:border-white/25 disabled:opacity-40"
-                        >
-                          回滚到此
-                        </button>
-                      ) : null}
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
-          </div>
+                    ) : null}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      </dialog>
 
-          <div className="shrink-0 space-y-2 border-t border-white/5 p-3">
-            <div className="text-[11px] text-[var(--muted)]">发布</div>
-            {state?.project.published_version_id ? (
-              <>
-                {publishedUrl ? (
-                  <>
-                    <p className="break-all text-[11px] leading-relaxed text-[var(--ok)]">{publishedUrl}</p>
-                    <a
-                      href={publishedUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block text-center text-[11px] text-[var(--primary)] underline"
-                    >
-                      打开已发布应用
-                    </a>
-                  </>
-                ) : (
-                  <p className="text-[11px] text-[var(--warn)]">无法生成发布链接，请检查 PUBLISH_HOST 配置。</p>
-                )}
-                <div className="flex gap-2">
-                  <button
-                    onClick={publish}
-                    className="flex-1 rounded-lg bg-[var(--primary)]/90 px-2 py-1.5 text-[11px] text-white transition hover:brightness-110"
-                  >
-                    更新发布
-                  </button>
-                  <button
-                    onClick={unpublish}
-                    className="rounded-lg border border-white/10 px-2 py-1.5 text-[11px] text-white/60 transition hover:border-white/25"
-                  >
-                    撤销
-                  </button>
-                </div>
-              </>
+      <dialog
+        ref={publishDialog}
+        className="ws-drawer"
+        aria-labelledby="publish-heading"
+        onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close() }}
+      >
+        <header className="drawer-header">
+          <h2 id="publish-heading" className="text-lg font-semibold">发布</h2>
+          <button type="button" aria-label="关闭发布" onClick={() => publishDialog.current?.close()} className="ui-button ui-icon ui-quiet text-lg">×</button>
+        </header>
+        <div className="space-y-3 p-4">
+          {renderNotice(projectNotice)}
+          <div className="reader-card space-y-3">
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <span role="status" className="font-semibold">{publishedVersion ? '已发布' : '未发布'}</span>
+              {publishedVersion ? <span className="status-pill mono">v{publishedVersion.seq}</span> : null}
+            </div>
+            {publishedVersion ? (
+              publishedUrl ? (
+                <a href={publishedUrl} target="_blank" rel="noreferrer" className="block break-all rounded-lg bg-[var(--accent)] p-3 text-sm text-[var(--primary)] hover:underline">
+                  {publishedUrl}<span aria-hidden="true"> ↗</span>
+                </a>
+              ) : <p className="text-sm text-[var(--warn)]">无法生成发布链接，请检查 PUBLISH_HOST 配置。</p>
             ) : (
-              <button
-                onClick={publish}
-                disabled={!currentVersion}
-                className="w-full rounded-lg bg-[var(--primary)] px-2 py-1.5 text-[11px] text-white transition hover:brightness-110 disabled:opacity-40"
-              >
-                发布当前版本
-              </button>
+              <p className="text-sm leading-relaxed text-[var(--muted)]">
+                {currentVersion ? '发布后，拿到链接的人可以打开应用。' : '生成首个版本后即可发布。'}
+              </p>
             )}
-            <p className="text-[10px] leading-relaxed text-white/25">
-              发布页是壳 + srcdoc sandbox，公开可读、无需注册；应用之间互相隔离。
-            </p>
-            <div className="flex justify-end border-t border-white/5 pt-2">
-              <DeleteProjectButton projectId={projectId} projectName={state?.project.name ?? projectName} fromWorkspace />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => changePublication('POST')}
+                disabled={!currentVersion || updatingProject}
+                className="ui-button ui-primary"
+              >
+                {updatingProject ? '处理中…' : `${publishAction}${currentVersion ? ` v${currentVersion.seq}` : '当前版本'}`}
+              </button>
+              {publishedVersion ? (
+                <button type="button" onClick={() => changePublication('DELETE')} disabled={updatingProject} className="ui-button">
+                  撤销发布
+                </button>
+              ) : null}
             </div>
           </div>
-        </aside>
-      </div>
+        </div>
+      </dialog>
     </div>
   )
 }

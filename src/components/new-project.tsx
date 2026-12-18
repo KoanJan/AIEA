@@ -34,37 +34,38 @@ export function NewProject() {
   }
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-      <div className="mb-3 text-sm text-[var(--muted)]">
-        新建一个应用。第一句需求可以直接写在这里，创建后会自动开始生成。
+    <form className="draft" onSubmit={(event) => { event.preventDefault(); void create() }}>
+      <label className="sr-only" htmlFor="project-prompt">应用需求</label>
+      <textarea
+        id="project-prompt"
+        value={prompt}
+        rows={3}
+        maxLength={6000}
+        onChange={(event) => setPrompt(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            event.currentTarget.form?.requestSubmit()
+          }
+        }}
+        placeholder="例如，做一个番茄钟，支持暂停、重置和自定义时长。"
+        className="draft-input min-h-28 px-5 py-4 text-[15px] leading-relaxed"
+      />
+      {error ? <p role="alert" className="px-5 pb-2 text-sm text-[var(--danger)]">{error}</p> : null}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] px-3 py-3">
+        <label className="min-w-0 flex-1">
+          <span className="sr-only">应用名（可选）</span>
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="应用名（可选）"
+            className="w-full rounded-md px-2 py-2 text-sm placeholder:text-[var(--muted)]"
+          />
+        </label>
+        <button type="submit" disabled={busy} className="ui-button ui-primary sm:min-w-28">
+          {busy ? '创建中…' : '创建应用'}
+          {!busy ? <span aria-hidden="true">↗</span> : null}
+        </button>
       </div>
-      <div className="flex flex-col gap-3">
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="应用名（可留空，取需求前 20 字）"
-          className="w-full rounded-xl border border-white/10 bg-black/20 px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-[var(--primary)]"
-        />
-        <input
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') create()
-          }}
-          placeholder="一句需求，例如：做一个番茄钟，25 分钟倒计时，可以开始和暂停"
-          className="w-full rounded-xl border border-white/10 bg-black/20 px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-[var(--primary)]"
-        />
-        <div className="flex items-center justify-between">
-          <span className="text-xs text-[var(--danger)]">{error ?? ''}</span>
-          <button
-            onClick={create}
-            disabled={busy}
-            className="rounded-xl bg-[var(--primary)] px-5 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-50"
-          >
-            {busy ? '创建中…' : '创建应用'}
-          </button>
-        </div>
-      </div>
-    </div>
+    </form>
   )
 }

@@ -1,5 +1,6 @@
 'use client'
 
+import { BrandWordmark } from '@/components/brand-mark'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useEffect, useRef, useState } from 'react'
 
@@ -45,42 +46,38 @@ function UnlockInner() {
   }, [params])
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center gap-6 px-6">
-      <div className="flex flex-col gap-2">
-        <h1 className="text-xl font-semibold">输入访问码</h1>
-        <p className="text-sm leading-relaxed text-[var(--muted)]">
-          输入访问码即可进入 AIEA 工作区，无需注册。浏览器会记住 30 天。
-        </p>
-      </div>
-
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault()
-          void submit(code)
-        }}
-      >
-        <input
-          value={code}
-          autoFocus
-          onChange={(e) => setCode(e.target.value)}
-          placeholder="访问码"
-          className="w-full rounded-xl border border-white/10 bg-black/25 px-4 py-3 text-sm outline-none placeholder:text-white/25 focus:border-[var(--primary)]"
-        />
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-xl bg-[var(--primary)] px-4 py-3 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-50"
+    <main className="grid min-h-dvh place-items-center px-4 py-10">
+      <div className="w-full max-w-[420px]">
+        <div className="brand mb-8">
+          <BrandWordmark />
+        </div>
+        <form
+          className="draft flex flex-col gap-5 p-6 sm:p-8"
+          onSubmit={(event) => { event.preventDefault(); void submit(code) }}
         >
-          {busy ? '校验中…' : '进入'}
-        </button>
-        <span className="min-h-4 text-xs text-[var(--danger)]">{error ?? ''}</span>
-      </form>
-
-      <p className="text-[11px] leading-relaxed text-white/25">
-        访问码在服务端由 ACCESS_CODE 环境变量配置（未配置时为 atoms-demo）。它用来挡住公开抓取，
-        不影响已发布应用：/publish/&lt;app&gt; 是公开只读的。
-      </p>
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">进入工作区</h1>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">请输入访问码。</p>
+          </div>
+          <label>
+            <span className="sr-only">访问码</span>
+            <input
+              value={code}
+              autoFocus
+              type="password"
+              onChange={(event) => setCode(event.target.value)}
+              placeholder="访问码"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'access-error' : undefined}
+              className="ui-field block w-full text-sm"
+            />
+          </label>
+          {error ? <p id="access-error" role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
+          <button type="submit" disabled={busy || !code.trim()} className="ui-button ui-primary">
+            {busy ? '校验中…' : '进入'}
+          </button>
+        </form>
+      </div>
     </main>
   )
 }
