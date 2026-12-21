@@ -250,7 +250,7 @@ export default function App() {
           <button onClick={reset}>重置</button>
         </div>
 
-        <p className="rounds">刷新页面计时会回到初始状态，这是沙箱预览的预期行为。</p>
+        <p className="rounds">刷新页面后，本次计时会重新开始。</p>
       </section>
     </div>
   )
@@ -260,6 +260,19 @@ export default function App() {
 
 export const TODO_FILES: Record<string, string> = {
   'src/main.tsx': MAIN_TSX,
+  'src/aiea-data.json': JSON.stringify({
+    migrations: [['CREATE TABLE todos (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL CHECK(length(trim(text)) BETWEEN 1 AND 200), done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0, 1)))']],
+    operations: {
+      listTodos: {
+        mode: 1,
+        sql: "SELECT id, text, done FROM todos WHERE (? = 'all' OR done = ?) ORDER BY id DESC LIMIT 41 OFFSET ?",
+      },
+      countActive: { mode: 1, sql: 'SELECT count(*) AS total FROM todos WHERE done = 0' },
+      addTodo: { mode: 2, sql: 'INSERT INTO todos (text) VALUES (?)' },
+      setDone: { mode: 2, sql: 'UPDATE todos SET done = ? WHERE id = ?' },
+      removeTodo: { mode: 2, sql: 'DELETE FROM todos WHERE id = ?' },
+    },
+  }, null, 2),
   'src/style.css': `${BASE_CSS}
 .todo-list { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 
@@ -286,43 +299,68 @@ export const TODO_FILES: Record<string, string> = {
 .filters { display: flex; gap: 8px; }
 .filters button.active { border-color: var(--primary); background: rgba(91,140,255,0.18); }
 `,
-  'src/App.tsx': `import { useMemo, useState } from 'react'
+  'src/App.tsx': `import { useEffect, useState } from 'react'
 
-type Todo = { id: number; text: string; done: boolean }
+type Todo = { id: number; text: string; done: number }
 type Filter = 'all' | 'active' | 'done'
 
-const SEED: Todo[] = [
-  { id: 1, text: '读一遍需求文档', done: true },
-  { id: 2, text: '搭好项目骨架', done: false },
-  { id: 3, text: '在预览里点一遍主流程', done: false },
-]
-
 export default function App() {
-  const [todos, setTodos] = useState<Todo[]>(SEED)
+  const [todos, setTodos] = useState<Todo[]>([])
   const [draft, setDraft] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  const [page, setPage] = useState(0)
+  const [revision, setRevision] = useState(0)
+  const [left, setLeft] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
-  const visible = useMemo(() => {
-    if (filter === 'active') return todos.filter((t) => !t.done)
-    if (filter === 'done') return todos.filter((t) => t.done)
-    return todos
-  }, [todos, filter])
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    Promise.all([
+      aieaData.call<Todo[]>('listTodos', [filter, filter === 'done' ? 1 : 0, page * 40]),
+      aieaData.call<{ total: number }[]>('countActive'),
+    ]).then(([rows, counts]) => {
+      if (cancelled) return
+      if (rows.length === 0 && page > 0) {
+        setPage(page - 1)
+        return
+      }
+      setTodos(rows)
+      setLeft(counts[0]?.total ?? 0)
+      setError('')
+    }).catch((cause: unknown) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : '读取待办失败')
+    }).finally(() => {
+      if (!cancelled) setLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [filter, page, revision])
 
-  const left = todos.filter((t) => !t.done).length
+  async function write(operation: string, args: (number | string)[], after?: () => void) {
+    if (saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await aieaData.call(operation, args)
+      after?.()
+      setRevision(value => value + 1)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
 
   function add() {
     const text = draft.trim()
     if (!text) return
-    setTodos((prev) => [{ id: Date.now(), text, done: false }, ...prev])
-    setDraft('')
-  }
-
-  function toggle(id: number) {
-    setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)))
-  }
-
-  function remove(id: number) {
-    setTodos((prev) => prev.filter((t) => t.id !== id))
+    void write('addTodo', [text], () => {
+      setDraft('')
+      setFilter('all')
+      setPage(0)
+    })
   }
 
   return (
@@ -334,7 +372,7 @@ export default function App() {
         </div>
         <div className="filters">
           {(['all', 'active', 'done'] as Filter[]).map((f) => (
-            <button key={f} className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
+            <button key={f} className={filter === f ? 'active' : ''} onClick={() => { setFilter(f); setPage(0) }}>
               {f === 'all' ? '全部' : f === 'active' ? '未完成' : '已完成'}
             </button>
           ))}
@@ -346,34 +384,48 @@ export default function App() {
           <input
             type="text"
             value={draft}
+            maxLength={200}
             placeholder="要做什么？"
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') add()
             }}
           />
-          <button className="primary" onClick={add}>
+          <button className="primary" disabled={saving || !draft.trim()} onClick={add}>
             添加
           </button>
         </div>
 
-        {visible.length === 0 ? (
-          <p className="empty">这里还是空的。</p>
-        ) : (
+        {error ? <p role="alert">{error} <button onClick={() => setRevision(value => value + 1)}>重试读取</button></p> : null}
+        {loading && !todos.length ? <p className="empty">正在加载待办…</p> : null}
+        {!loading && !error && todos.length === 0 ? <p className="empty">这里还是空的。</p> : null}
+        {todos.length > 0 ? (
           <ul className="todo-list">
-            {visible.map((todo) => (
+            {todos.slice(0, 40).map((todo) => (
               <li key={todo.id} className={todo.done ? 'todo-item done' : 'todo-item'}>
-                <div className={todo.done ? 'check on' : 'check'} onClick={() => toggle(todo.id)}>
+                <button
+                  className={todo.done ? 'check on' : 'check'}
+                  aria-label={todo.done ? '标记为未完成' : '标记为完成'}
+                  aria-pressed={Boolean(todo.done)}
+                  disabled={saving || loading}
+                  onClick={() => write('setDone', [todo.done ? 0 : 1, todo.id])}
+                >
                   {todo.done ? '✓' : ''}
-                </div>
+                </button>
                 <span>{todo.text}</span>
-                <button className="ghost" onClick={() => remove(todo.id)}>
+                <button className="ghost" disabled={saving || loading} onClick={() => write('removeTodo', [todo.id])}>
                   删除
                 </button>
               </li>
             ))}
           </ul>
-        )}
+        ) : null}
+        {page > 0 || todos.length > 40 ? (
+          <div className="row" style={{ marginTop: 12 }}>
+            <button disabled={page === 0 || loading} onClick={() => setPage(p => p - 1)}>上一页</button>
+            <button disabled={todos.length <= 40 || loading} onClick={() => setPage(p => p + 1)}>下一页</button>
+          </div>
+        ) : null}
       </section>
     </div>
   )

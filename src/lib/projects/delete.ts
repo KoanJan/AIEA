@@ -1,7 +1,8 @@
+import { hasAppDataLease, withAppDataDirectoryRemoval } from '../app-data/store'
 import fs from 'node:fs'
 import path from 'node:path'
 import { removeBuiltVersions } from '../builder/cache'
-import { getDataDir, tx } from '../db/client'
+import { getDataDir } from '../db/client'
 import { deleteProjectRecord, getProject, hasRunningTask, listTasks, listVersions } from '../db/repo'
 import { hasProjectWork } from './work'
 
@@ -18,9 +19,9 @@ function removeProjectWorkspaces(projectId: string, taskIds: string[]) {
 }
 
 export function deleteProject(projectId: string): 'deleted' | 'missing' | 'busy' {
-  return tx(() => {
+  return withAppDataDirectoryRemoval(projectId, () => {
     if (!getProject(projectId)) return 'missing'
-    if (hasProjectWork(projectId) || hasRunningTask(projectId)) return 'busy'
+    if (hasProjectWork(projectId) || hasRunningTask(projectId) || hasAppDataLease(projectId)) return 'busy'
 
     const taskIds = listTasks(projectId).map((task) => task.id)
     const versionIds = listVersions(projectId).map((version) => version.id)
@@ -29,5 +30,5 @@ export function deleteProject(projectId: string): 'deleted' | 'missing' | 'busy'
     removeBuiltVersions(versionIds)
     removeProjectWorkspaces(projectId, taskIds)
     return 'deleted'
-  })
+  }, result => result === 'deleted')
 }

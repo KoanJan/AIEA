@@ -14,6 +14,17 @@ create table if not exists projects (
   created_at           integer not null
 );
 
+create table if not exists app_data_generations (
+  project_id text primary key references projects(id) on delete cascade,
+  generation text not null
+);
+
+create table if not exists app_data_leases (
+  project_id text primary key references projects(id) on delete cascade,
+  owner text not null,
+  expires_at integer not null
+);
+
 create table if not exists versions (
   id                text primary key,
   project_id        text not null references projects(id) on delete cascade,

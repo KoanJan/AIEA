@@ -1,3 +1,6 @@
+import { connectAppData } from './app-data/bridge'
+import { embedAppData } from './app-data/embed'
+
 /** 预览/发布产物的 CSP：禁止外网请求、禁止加载外部资源，只允许内联脚本与样式 */
 export const APP_CSP = [
   "default-src 'none'",
@@ -10,11 +13,8 @@ export const APP_CSP = [
   "form-action 'none'",
 ].join('; ')
 
-/**
- * 壳页面自己的 CSP：多放一条 frame-src，否则 default-src 'none' 会把 iframe 一起拦掉。
- * srcdoc 文档会继承这份策略，因此生成代码同样受 connect-src 'none' 约束。
- */
-export const SHELL_CSP = `${APP_CSP}; frame-src 'self' data:`
+/** 可信发布壳可调用同源存储接口，子文档独立附加 APP_CSP。 */
+export const SHELL_CSP = `${APP_CSP.replace("connect-src 'none'", "connect-src 'self'")}; frame-src 'self' data:`
 
 export function escapeAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
@@ -28,9 +28,17 @@ export function escapeHtml(value: string): string {
  * 发布页是我们自己的壳，应用跑在 srcdoc 的 sandbox iframe 里。
  * 这样即使生成代码写了 fetch('/api/...') 或 localStorage，也够不到宿主：
  * iframe 没有 allow-same-origin，opaque origin 下存储不可用、同源 API 也不可达。
- * 同时 srcdoc 属性里保留完整应用 HTML，curl 就能读到，方便评审核验"不是截图"。
+ * 发布壳通过受控消息通道转发具名数据操作。srcdoc 保留完整的应用 HTML。
  */
-export function renderPublishedShell(input: { name: string; appHtml: string; versionLabel: string }): string {
+export function renderPublishedShell(input: {
+  name: string; appHtml: string; versionLabel: string; data: { instance: string; ticket: string } | null
+}): string {
+  const childCsp = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(APP_CSP)}">`
+  const html = embedAppData(input.appHtml, input.data, childCsp)
+  const bridge = input.data
+    ? `<script>(${connectAppData.toString()})(() => document.getElementById('published-app'), ${JSON.stringify(input.data.instance)})</script>`
+    : ''
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -59,10 +67,12 @@ export function renderPublishedShell(input: { name: string; appHtml: string; ver
     <span class="spacer"></span>
     <span class="badge">由 AIEA 生成 · 运行在隔离沙箱中</span>
   </div>
+  ${bridge}
   <iframe
+    id="published-app"
     title="${escapeHtml(input.name)}"
     sandbox="allow-scripts allow-forms allow-modals allow-popups"
-    srcdoc="${escapeAttribute(input.appHtml)}"
+    srcdoc="${escapeAttribute(html)}"
   ></iframe>
 </body>
 </html>`

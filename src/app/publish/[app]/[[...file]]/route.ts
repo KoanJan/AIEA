@@ -1,3 +1,5 @@
+import { AppDataEnvironment, appDataGeneration, getAppDataManifest } from '@/lib/app-data/store'
+import { issueAppDataTicket } from '@/lib/app-data/ticket'
 import { getBuiltVersion } from '@/lib/builder/cache'
 import { getProjectBySlug, getVersion } from '@/lib/db/repo'
 import { SHELL_CSP, escapeHtml, renderPublishedShell } from '@/lib/shell'
@@ -5,7 +7,7 @@ import { SHELL_CSP, escapeHtml, renderPublishedShell } from '@/lib/shell'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-/** 公网只读产物：无需 cookie、无访问码，评审直接打开就能点 */
+/** 公网发布页：无需访问码，访客共享该应用的正式数据。 */
 export async function GET(_req: Request, ctx: { params: Promise<{ app: string; file?: string[] }> }) {
   const { app } = await ctx.params
   const project = getProjectBySlug(app)
@@ -32,7 +34,17 @@ export async function GET(_req: Request, ctx: { params: Promise<{ app: string; f
     )
   }
 
+  const data = version && getAppDataManifest(project.id, version.id)
+    ? {
+      instance: crypto.randomUUID(),
+      ticket: issueAppDataTicket({
+        projectId: project.id, versionId: version.id, environment: AppDataEnvironment.Published,
+        generation: appDataGeneration(project.id),
+      }),
+    }
+    : null
   const html = renderPublishedShell({
+    data,
     name: project.name,
     appHtml: built.html,
     versionLabel: version ? `v${version.seq} · ${version.label}` : '已发布版本',

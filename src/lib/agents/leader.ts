@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { callJsonAgent } from './call'
-import { AgentPhase, DesignStrategy, ReviewDecision, ReviewStatus, RouteAction, type Brief, type ReviewOutput } from './contract'
+import { APP_DATA_RULES, AgentPhase, DesignStrategy, ReviewDecision, ReviewStatus, RouteAction, type Brief, type ReviewOutput } from './contract'
 import { Actor } from '../event-types'
 import type { ConversationContext } from './conversation'
 import { TEAM, type AgentRole, type Specialist } from './team'
@@ -42,6 +42,10 @@ export type VersionContext = {
   label: string
   design: string | null
   acceptance: string[]
+  appData: {
+    migrationCount: number
+    operations: { name: string; mode: 1 | 2 }[]
+  } | null
 }
 
 export async function routeRequest(input: {
@@ -92,6 +96,7 @@ goal 是最终交付的简短产品名称或改动目标。work 是给接收成�
 - 实现（4）的 design 用 {"strategy":1} 直接修改已有版本，适用于范围明确的小改动。用 {"strategy":2,"designId":123} 沿用 priorDesigns 中可直接实施的规格。用 {"strategy":3,"work":{...}} 让顾言解决尚未确定的事项。续修已有规格可填写 basedOn，ID 必须来自 priorDesigns；没有依据时省略 basedOn。只有目标改变或规格有实际缺口时安排新设计。新应用、交互变化或明确要求验收时安排独立复核。
 - 复核（5）检查当前版本。用户指定检查项时填 acceptance，否则沿用版本标准。
 - 工程师只修改 src/。依赖、构建入口和构建脚本由平台提供。验收要求按可独立验证的事实书写。
+- ${APP_DATA_RULES} currentVersion.appData 列出基准版本的迁移批次数与具名操作。仅调整样式或交互时，委托集中在用户要求的变更上，保留已有存储。改动涉及持久化字段或业务规则，且旧记录的处理方式尚未确定时，让顾言先明确兼容方案和验收点。
 - 动作 2 至 5 可另带可选 message，在分派前公开。在用户有直接疑问、需要说明取舍或发生范围变化时，用一两句先回答。只陈述已经发生的事，计划用将来时。内部委托只写成员执行所需的信息。避免固定确认语、复述规格和完成承诺。`,
     payload: {
       phase: AgentPhase.Route, receiver, evidence, currentVersion, paths,

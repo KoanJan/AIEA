@@ -1,3 +1,7 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { APP_DATA_MANIFEST, readAppDataManifest, type AppDataManifest } from '../app-data/manifest'
+import { validateAppData } from '../app-data/worker'
 import { materialize, readDist, removeWorkspace } from './workspace'
 import { runInSandbox, sandboxInfo, type RunResult, type SandboxInfo } from './exec'
 import { SandboxBackend } from '../event-types'
@@ -16,7 +20,10 @@ export type BuildOutcome =
   | { ok: false; errors: BuildError[]; failureSummary: string; log: string; sandbox: SandboxInfo }
 
 /** 在已物化的工作区里执行平台构建脚本（模型无法修改这个脚本） */
-export async function buildInWorkspace(dir: string, appName: string): Promise<BuildOutcome> {
+export async function buildInWorkspace(dir: string, appName: string, dataCheck?: {
+  baseline?: AppDataManifest
+  probe: (manifest: AppDataManifest) => Promise<void>
+}): Promise<BuildOutcome> {
   const info = await sandboxInfo()
   const result = await runInSandbox({
     workspace: dir,
@@ -28,6 +35,34 @@ export async function buildInWorkspace(dir: string, appName: string): Promise<Bu
   const log = [result.stdout, result.stderr].filter(Boolean).join('\n').trim()
 
   if (result.ok) {
+    const dataFile = path.join(dir, APP_DATA_MANIFEST)
+    try {
+      let content: string | undefined
+      if (fs.existsSync(dataFile)) {
+        if (fs.statSync(dataFile).size > 96 * 1024) throw new Error('数据契约超过大小限制')
+        content = fs.readFileSync(dataFile, 'utf8')
+      }
+      const manifest = readAppDataManifest(content)
+      const previous = dataCheck?.baseline
+      if (previous && !manifest) throw new Error('基准版本已使用 SQLite，请保留应用数据契约')
+      if (previous && manifest && previous.migrations.some((step, index) =>
+        JSON.stringify(step) !== JSON.stringify(manifest.migrations[index]))) {
+        throw new Error('已交付的迁移批次需要保留原文，请在末尾追加新的迁移')
+      }
+      if (manifest) {
+        await validateAppData(manifest, previous)
+        await dataCheck?.probe(manifest)
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '数据契约无效'
+      return {
+        ok: false,
+        errors: [{ file: APP_DATA_MANIFEST, line: null, message }],
+        failureSummary: '应用数据契约校验失败。',
+        log: [log, message].filter(Boolean).join('\n'),
+        sandbox: info,
+      }
+    }
     const html = readDist(dir)
     if (!html) {
       return {

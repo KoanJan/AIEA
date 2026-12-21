@@ -11,7 +11,7 @@ import { SCHEMA_SQL } from './schema'
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), '.data')
 
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 type GlobalWithDb = typeof globalThis & { __atomsDb?: DatabaseSync; __atomsSchemaVersion?: number }
 
 export function getDataDir(): string {

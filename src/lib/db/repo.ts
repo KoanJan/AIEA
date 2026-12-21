@@ -121,6 +121,14 @@ export function getVersionFiles(projectId: string, versionId: string): Record<st
   return map
 }
 
+export function getVersionFile(projectId: string, versionId: string, filePath: string): string | undefined {
+  const row = getDb().prepare(
+    `select f.content from files f join versions v on v.id = f.version_id
+     where v.project_id = ? and v.id = ? and f.path = ?`,
+  ).get(projectId, versionId, filePath) as { content: string } | undefined
+  return row?.content
+}
+
 export function createVersion(input: {
   projectId: string
   files: Record<string, string>

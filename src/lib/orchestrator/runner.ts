@@ -1,10 +1,12 @@
+import { APP_DATA_MANIFEST, readAppDataManifest, type AppDataManifest } from '../app-data/manifest'
+import { AppDataEnvironment, prepareAppData, withAppData } from '../app-data/store'
 import path from 'node:path'
 import { extractTextCandidates, fileStats, staticScan } from '../builder/analyze'
 import { rememberBuiltVersion } from '../builder/cache'
 import { applyToolCalls } from '../agents/tools'
 import { engineerContext, runEngineer } from '../agents/engineer'
 import { runPlanner } from '../agents/planner'
-import { consultMember, decideAfterReview, routeRequest, type Delegation, type ScopedDelegation } from '../agents/leader'
+import { consultMember, decideAfterReview, routeRequest, type Delegation, type ScopedDelegation, type VersionContext } from '../agents/leader'
 import type { ConversationContext } from '../agents/conversation'
 import { isAgentRole, type AgentRole } from '../agents/team'
 import { runReviewer } from '../agents/reviewer'
@@ -113,7 +115,7 @@ ${brief.scope.out.map((s) => `- ${s}`).join('\n')}
 | radius | ${t.radius} |
 | font | ${t.fontStack} |
 
-## 验收标准
+${brief.storage?.length ? `## 数据设计\n\n${brief.storage.map(item => `- ${item}`).join('\n')}\n\n` : ''}## 验收标准
 
 ${brief.acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n')}
 
@@ -160,19 +162,23 @@ function focusedBrief(goal: string, work: ScopedDelegation, previous: Brief | un
       tokens: { bg: '', surface: '', text: '', primary: '', danger: '', radius: '', fontStack: '' },
     },
     files: { touching: work.paths },
+    storage: previous?.storage,
     acceptance: prior.acceptance,
     degradations: prior.degradations,
     risks: [],
   }
 }
 
-async function buildSnapshot(task: TaskRow, project: ProjectRow, workspace: string, files: Record<string, string>) {
+async function buildSnapshot(
+  task: TaskRow, project: ProjectRow, workspace: string, files: Record<string, string>,
+  dataCheck?: Parameters<typeof buildInWorkspace>[2],
+) {
   setTaskState(task.id, TaskState.Building)
   const dir = materialize(workspace, files, project.name)
   const command = 'node .platform/build.mjs'
   const started = Date.now()
   record(task, { actor: Actor.Builder, type: EventType.Progress, title: '正在构建应用', status: EventStatus.Running })
-  const build = await buildInWorkspace(dir, project.name)
+  const build = await buildInWorkspace(dir, project.name, dataCheck)
   if (isStopped(task.id)) return build
   const durationMs = Date.now() - started
   const status = build.ok ? EventStatus.Succeeded : EventStatus.Failed
@@ -199,7 +205,7 @@ async function engineerSnapshot(
   work: ScopedDelegation,
   files: Record<string, string>,
   conversation: ConversationContext,
-  feedback: { errors?: string[]; issues?: string[] },
+  feedback: { baselineAppData: VersionContext['appData']; errors?: string[]; issues?: string[] },
 ) {
   const { omittedFiles } = engineerContext(files, brief.files.touching)
   if (omittedFiles.length > 0) {
@@ -275,14 +281,20 @@ async function runTask(task: TaskRow, workspace: string): Promise<void> {
   try {
     const version = task.base_version_id ? getVersion(project.id, task.base_version_id) : undefined
     const baseFiles = version ? getVersionFiles(project.id, version.id) : {}
+    const existingDataContract = baseFiles[APP_DATA_MANIFEST]
+    const baseline = readAppDataManifest(existingDataContract) ?? undefined
+    const appData = baseline ? {
+      migrationCount: baseline.migrations.length,
+      operations: Object.entries(baseline.operations).map(([name, { mode }]) => ({ name, mode })),
+    } : null
     const designDocument = baseFiles[DESIGN_DOC_PATH]
     const previous = BriefSchema.safeParse(version ? getVersionBrief(version) : null)
     const priorBrief = previous.success ? previous.data : undefined
     const priorCriteria: ReviewCriteria = priorBrief ?? { acceptance: [], degradations: [] }
     const paths = Object.keys(baseFiles).filter((path) => path.startsWith('src/')).slice(0, 150)
-    const context = version ? {
+    const context: VersionContext | null = version ? {
       seq: version.seq, label: version.label, design: designDocument ? clip(designDocument, 4000) : null,
-      acceptance: priorCriteria.acceptance,
+      acceptance: priorCriteria.acceptance, appData,
     } : null
     const receiver = isAgentRole(task.addressee) ? task.addressee : Actor.Leader
     const input = getTaskInput(project.id, task.id)
@@ -355,6 +367,7 @@ async function runTask(task: TaskRow, workspace: string): Promise<void> {
       return observeModel(task, Actor.Planner, mode === DesignMode.DesignOnly ? '编写设计方案' : '整理实现规格', () => runPlanner({
         goal: route.goal, work, implementationWork, priorDesign: getDesign(basedOn),
         existingPaths: paths, version: context, conversation, mode,
+        existingDataContract: existingDataContract ? clip(existingDataContract, 12_000) : undefined,
       }))
     }
 
@@ -413,14 +426,22 @@ async function runTask(task: TaskRow, workspace: string): Promise<void> {
     let files: Record<string, string> = design.strategy !== DesignStrategy.Direct
       ? { ...baseFiles, [DESIGN_DOC_PATH]: renderDesignDoc(brief) }
       : { ...baseFiles }
+    const dataCheck = {
+      baseline,
+      probe: (manifest: AppDataManifest) => withAppData(project.id, () =>
+        prepareAppData(project.id, AppDataEnvironment.Preview, manifest, { previous: baseline, existingOnly: true }),
+      ),
+    }
     let errors: string[] = []
     let valid: { files: Record<string, string>; html: string; summary: string } | undefined
     for (let attempt = 0; attempt < MAX_BUILD_ATTEMPTS; attempt++) {
       setTaskState(taskId, TaskState.Engineering)
-      const edited = await engineerSnapshot(task, project, workspace, brief, work, files, conversation, { errors })
+      const edited = await engineerSnapshot(task, project, workspace, brief, work, files, conversation, {
+        baselineAppData: appData, errors,
+      })
       if (!edited) return
       files = edited.files
-      const build = await buildSnapshot(task, project, workspace, files)
+      const build = await buildSnapshot(task, project, workspace, files, dataCheck)
       if (isStopped(taskId)) return
       if (build.ok) {
         valid = { files, html: build.html, summary: edited.summary }
@@ -476,10 +497,10 @@ async function runTask(task: TaskRow, workspace: string): Promise<void> {
         }
         setTaskState(taskId, TaskState.Repairing)
         const edited = await engineerSnapshot(task, project, workspace, brief, work, valid.files, conversation, {
-          issues: repairDetails,
+          baselineAppData: appData, issues: repairDetails,
         })
         if (!edited) return
-        const repaired = await buildSnapshot(task, project, workspace, edited.files)
+        const repaired = await buildSnapshot(task, project, workspace, edited.files, dataCheck)
         if (isStopped(taskId)) return
         let outcome = '修复构建失败，保留先前构建通过的候选版本'
         if (repaired.ok) {
@@ -516,7 +537,7 @@ async function runTask(task: TaskRow, workspace: string): Promise<void> {
     }
 
     const snapshot = valid
-    const generated = tx(() => {
+    const generated = await withAppData(project.id, async () => tx(() => {
       if (isStopped(taskId)) return null
       if (getProject(project.id)?.current_version_id !== task.base_version_id) {
         throw new Error('处理期间当前版本已切换，请从新版本重新提交需求')
@@ -540,7 +561,7 @@ async function runTask(task: TaskRow, workspace: string): Promise<void> {
         result ? `${conclusion}\n${note}。` : snapshot.summary,
       )
       return next
-    })
+    }))
     if (generated) rememberBuiltVersion(project.id, generated.id, snapshot.html)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

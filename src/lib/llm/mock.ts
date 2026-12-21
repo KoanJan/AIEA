@@ -31,6 +31,7 @@ type BriefDraft = {
     states: string[]
   }
   files: { touching: string[] }
+  storage?: string[]
   degradations: unknown[]
   acceptance: string[]
   risks: string[]
@@ -74,6 +75,7 @@ function planFor({ prompt = '', goal, work, implementationWork, existingPaths = 
       '存在文案为「添加」的按钮',
       '存在「全部」「未完成」「已完成」三个筛选项',
       '列表为空时展示空状态提示文案',
+      '新增或修改待办后，重新打开发布链接仍可读取同一份数据',
     ],
     cards: [
       '源码文案包含「示例应用」',
@@ -95,10 +97,9 @@ function planFor({ prompt = '', goal, work, implementationWork, existingPaths = 
     goal: action === RouteAction.Verify ? '复核当前版本' : action === RouteAction.Reply ? '回答项目问题'
       : wantsStyleOnly ? '换用深蓝配色' : labels[key],
     scope: {
-      in: action !== RouteAction.Implement ? [] : wantsStyleOnly ? ['调整配色与视觉样式', '保持现有交互不变'] : ['单页应用', '本地状态交互', '响应式布局'],
+      in: action !== RouteAction.Implement ? [] : wantsStyleOnly ? ['调整配色与视觉样式', '保持现有交互不变'] : ['单页应用', '响应式布局', key === 'todo' ? '待办记录持久化' : '页面交互'],
       out: action !== RouteAction.Implement ? [] : [
         '登录与账号体系',
-        '服务端数据存储（预览运行在 sandbox iframe 中，无 localStorage）',
         '调用外部接口（预览禁止外网请求）',
       ],
     },
@@ -116,8 +117,9 @@ function planFor({ prompt = '', goal, work, implementationWork, existingPaths = 
       layout: '单列纵向布局，最大宽度 720px 居中，主操作区在首屏可见',
       states: ['初始态', '进行态', '空态'],
     },
+    storage: key === 'todo' ? ['todos 表保存待办 ID、内容和完成状态。通过具名操作分页读取、添加、设置状态、删除。'] : undefined,
     files: {
-      touching: wantsStyleOnly ? ['src/style.css'] : ['src/main.tsx', 'src/App.tsx', 'src/style.css'],
+      touching: wantsStyleOnly ? ['src/style.css'] : ['src/main.tsx', 'src/App.tsx', 'src/style.css', ...(key === 'todo' ? ['src/aiea-data.json'] : [])],
     },
     degradations: [],
     acceptance: [...new Set([...acceptance, ...(implementationWork?.acceptance ?? [])])],

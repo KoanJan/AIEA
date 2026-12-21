@@ -77,6 +77,7 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
   const [submitting, setSubmitting] = useState(false)
   const [tab, setTab] = useState<'preview' | 'code' | 'system' | 'terminal'>('preview')
   const [previewVersionId, setPreviewVersionId] = useState<string | null>(null)
+  const [previewDataEpoch, setPreviewDataEpoch] = useState(0)
   const [consoleErrors, setConsoleErrors] = useState<string[]>([])
   const [historicalFiles, setHistoricalFiles] = useState<{ id: string; files: FileItem[] } | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -467,6 +468,15 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
                   </div>
                 </dl>
               ) : null}
+              <DeleteProjectButton
+                projectId={projectId}
+                projectName={name}
+                onDataDeleted={() => {
+                  setPreviewDataEpoch((epoch) => epoch + 1)
+                  setConsoleErrors([])
+                  setNotice({ kind: 'ok', text: '已清空预览和发布的应用数据。' })
+                }}
+              />
               <DeleteProjectButton projectId={projectId} projectName={name} fromWorkspace />
             </div>
           </details>
@@ -663,6 +673,7 @@ export function Workspace({ projectId, projectName }: { projectId: string; proje
             <div className="min-h-0 flex-1">
               {tab === 'preview' ? (
                 <PreviewPanel
+                  key={previewDataEpoch}
                   projectId={projectId}
                   versionId={previewVersion?.id ?? null}
                   versionSeq={previewVersion?.seq ?? null}

@@ -22,6 +22,7 @@ COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/src/lib/sandbox/build-script.mjs ./src/lib/sandbox/build-script.mjs
+COPY --from=build /app/src/lib/app-data/sqlite-worker.mjs ./src/lib/app-data/sqlite-worker.mjs
 COPY --from=build /app/next.config.ts ./next.config.ts
 RUN mkdir -p /data
 EXPOSE 3000

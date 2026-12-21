@@ -227,7 +227,7 @@ async function detectSandbox(): Promise<SandboxInfo> {
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atoms-probe-'))
   try {
     for (const dir of ['.platform', '.home', '.tmp']) {
-      fs.mkdirSync(path.join(probeDir, dir), { recursive: true })
+      fs.mkdirSync(path.join(/* turbopackIgnore: true */ probeDir, dir), { recursive: true })
     }
     if (
       (forced === 'auto' || forced === 'seatbelt') &&

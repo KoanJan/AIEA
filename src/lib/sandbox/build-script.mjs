@@ -9,6 +9,8 @@ import process from 'node:process'
 import * as esbuild from 'esbuild'
 
 const ENTRY = 'src/main.tsx'
+const DATA_MANIFEST = 'src/aiea-data.json'
+const UNAVAILABLE_STORAGE = ['localStorage', 'sessionStorage', 'indexedDB']
 const ALLOWED_PACKAGES = ['react', 'react-dom']
 const root = process.cwd()
 
@@ -78,6 +80,37 @@ function fail(errors) {
   process.exit(1)
 }
 
+async function checkStorage(js) {
+  // Let esbuild match global references. A string explaining the sandbox is not an API call.
+  const define = {
+    aieaData: '__AIEA_DATA_SDK_REFERENCE__',
+    'globalThis.aieaData': '__AIEA_DATA_SDK_REFERENCE__',
+  }
+  for (const name of UNAVAILABLE_STORAGE) {
+    const reference = `__AIEA_UNAVAILABLE_${name}__`
+    define[name] = reference
+    for (const host of ['window', 'globalThis', 'self']) define[`${host}.${name}`] = reference
+  }
+  const { code } = await esbuild.transform(js, { define, logLevel: 'silent' })
+  for (const name of UNAVAILABLE_STORAGE) {
+    if (code.includes(`__AIEA_UNAVAILABLE_${name}__`)) {
+      fail([{ file: ENTRY, line: null, message: `应用脚本使用了沙箱中不可用的 ${name}。持久化请通过 aieaData.call 使用应用 SQLite 数据契约。` }])
+    }
+  }
+
+  // Existing apps may first alias globalThis and then read the SDK property from the alias.
+  const usesSDK = code.includes('__AIEA_DATA_SDK_REFERENCE__') || /\.aieaData\b|\[['"]aieaData['"]\]/.test(js)
+  const hasManifest = fs.existsSync(path.join(root, DATA_MANIFEST))
+  if (usesSDK !== hasManifest) {
+    fail([{
+      file: DATA_MANIFEST, line: null,
+      message: hasManifest
+        ? '应用保留了数据契约，但运行时代码未接入 aieaData。请保留 SQLite 读取和写入。'
+        : '应用调用了 aieaData，请提供 src/aiea-data.json 数据契约。',
+    }])
+  }
+}
+
 async function main() {
   if (!fs.existsSync(path.join(root, ENTRY))) {
     fail([{ file: ENTRY, line: null, message: '缺少入口文件 src/main.tsx' }])
@@ -122,6 +155,8 @@ async function main() {
   const js = (outputs.find((f) => f.path.endsWith('.js')) || {}).text || ''
   const css = (outputs.find((f) => f.path.endsWith('.css')) || {}).text || ''
   if (!js) fail([{ file: ENTRY, line: null, message: '构建没有产出 JS 文件' }])
+
+  await checkStorage(js)
 
   const title = process.env.APP_TITLE || '应用'
   const html = renderHtml({ title, css, js })

@@ -46,6 +46,8 @@ export enum DesignStrategy {
 
 export const BUILD_CRITERION = '本版本构建成功'
 
+export const APP_DATA_RULES = '需要跨刷新或跨访客保留的业务记录，通过 aieaData.call 读写平台托管的应用 SQLite。预览与发布使用独立数据库。已有 src/aiea-data.json 时，以基准版本的迁移与具名操作为准，保留旧记录和已有读写能力。历史对话、旧规格和界面文案用于理解需求，存储现状以实际数据契约为准。沙箱不支持 localStorage、sessionStorage 或 IndexedDB。'
+
 /** 角色之间传递的契约。字段缺失即视为该角色失败，不做"尽力猜"的兜底。 */
 
 export const BriefSchema = z.object({
@@ -71,6 +73,7 @@ export const BriefSchema = z.object({
   files: z.object({
     touching: z.array(z.string()),
   }),
+  storage: z.array(z.string()).optional(),
   degradations: z
     .array(
       z.object({

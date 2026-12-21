@@ -1,8 +1,9 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { RefObject } from 'react'
+import { connectAppData } from '@/lib/app-data/bridge'
 import { Actor, EventStatus, EventType, type MemberCommandEntry } from '@/lib/event-types'
 import { TEAM } from '@/lib/agents/team'
 import { SourceTree } from './source-tree'
@@ -22,7 +23,11 @@ export function PreviewPanel({
   building: boolean
 }) {
   const [nonce, setNonce] = useState(0)
-  const src = versionId ? `/api/preview/${projectId}/${versionId}/index.html?v=${versionId}&n=${nonce}` : null
+  const instance = useMemo(() => Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'), [versionId, nonce])
+  useLayoutEffect(() => {
+    if (versionId) return connectAppData(() => iframeRef.current, instance)
+  }, [iframeRef, instance, versionId])
+  const src = versionId ? `/api/preview/${projectId}/${versionId}/index.html?instance=${instance}` : null
 
   return (
     <div className="flex h-full min-h-0 flex-col">

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDataDir } from '../db/client'
+import { APP_DATA_MANIFEST } from '../app-data/manifest'
 
 /** 沙箱工作区：把版本快照物化到磁盘，交给真实命令去读写 */
 export function workspacesRoot(): string {
@@ -54,7 +55,14 @@ const TSCONFIG = `${JSON.stringify(
 )}\n`
 
 /** 让 tsc 认识 CSS 副作用 import，避免每轮都报一个假错 */
-const AMBIENT_TYPES = `declare module '*.css'\ndeclare module '*.svg'\n`
+const AMBIENT_TYPES = `declare module '*.css'
+declare module '*.svg'
+`
+
+const APP_DATA_TYPES = `declare const aieaData: {
+  call<T = unknown>(operation: string, args?: readonly (string | number | null)[]): Promise<T>
+}
+`
 
 function buildScriptSource(): string {
   return fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'sandbox', 'build-script.mjs'), 'utf8')
@@ -84,7 +92,7 @@ export function materialize(name: string, files: Record<string, string>, appName
   fs.writeFileSync(path.join(dir, 'tsconfig.json'), TSCONFIG)
   fs.mkdirSync(path.join(dir, '.platform'), { recursive: true })
   fs.writeFileSync(path.join(dir, '.platform', 'build.mjs'), buildScriptSource())
-  fs.writeFileSync(path.join(dir, '.platform', 'types.d.ts'), AMBIENT_TYPES)
+  fs.writeFileSync(path.join(dir, '.platform', 'types.d.ts'), AMBIENT_TYPES + (Object.hasOwn(files, APP_DATA_MANIFEST) ? APP_DATA_TYPES : ''))
 
   for (const dirName of ['.home', '.tmp', '.npm-cache']) {
     fs.mkdirSync(path.join(dir, dirName), { recursive: true })
